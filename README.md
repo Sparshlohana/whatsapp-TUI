@@ -43,7 +43,7 @@ On first run a QR code prints to the console — scan it from **WhatsApp → Lin
 | `Enter`     | (search) jump into the filtered list          |
 | `Esc`       | Back to list / clear filter                   |
 | `F`         | Toggle history-sync mode (recent ↔ full)      |
-| `Ctrl-L`    | Force repaint + refocus the list (recovery)   |
+| `Ctrl-L` / `F5` | Hard refresh: repaint the screen, reload the open chat and re-request its history (works while typing) |
 | `q` / `Ctrl-C` | Quit                                       |
 
 ## Project layout

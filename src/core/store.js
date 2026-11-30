@@ -304,14 +304,15 @@ class Store extends EventEmitter {
     this._scheduleSave();
   }
 
-  // Ask WhatsApp for older messages of a chat whose local bucket is empty (or
-  // short). Results arrive async via 'messaging-history.set' and land in the
-  // normal message store, which then emits 'sync'. Fire-and-forget, deduped.
-  async fetchHistory(jid) {
+  // Ask WhatsApp for older messages of a chat. Results arrive async via
+  // 'messaging-history.set' and land in the normal message store, which then
+  // emits 'sync'. Fire-and-forget, deduped. Returns what happened:
+  // 'requested' | 'inflight' | 'no-anchor' | 'offline'.
+  fetchHistory(jid) {
     jid = this._norm(jid);
-    if (!jid || !this.client?.fetchMessageHistory || this._historyInflight.has(jid)) {
-      return;
-    }
+    if (!jid) return 'no-anchor';
+    if (!this.client?.fetchMessageHistory) return 'offline';
+    if (this._historyInflight.has(jid)) return 'inflight';
     // Anchor from the oldest message we already hold; else the chat preview's
     // last-message key captured in _upsertChat.
     let key, ts;
@@ -329,16 +330,19 @@ class Store extends EventEmitter {
         }
       }
     }
-    if (!key?.id) return; // no cursor to page from — nothing we can request
+    if (!key?.id) return 'no-anchor';
 
     this._historyInflight.add(jid);
-    try {
-      await this.client.fetchMessageHistory(50, key, ts || Math.floor(Date.now() / 1000));
-    } catch (_) {
-      // socket may be mid-reconnect; leave the chat empty, user can retry
-    } finally {
-      this._historyInflight.delete(jid);
-    }
+    const release = setTimeout(() => this._historyInflight.delete(jid), 15000);
+    if (release.unref) release.unref();
+    Promise.resolve()
+      .then(() => this.client.fetchMessageHistory(50, key, ts || Math.floor(Date.now() / 1000)))
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(release);
+        this._historyInflight.delete(jid);
+      });
+    return 'requested';
   }
 
   // Record a group's subject (name) fetched via groupMetadata.

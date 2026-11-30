@@ -3,6 +3,7 @@ const fs = require('fs');
 const util = require('util');
 const { messageText } = require('../utils/message');
 const { viewableKind, downloadImage, renderHalfBlocks } = require('../utils/media');
+const { patchEmojiWidth } = require('./emoji-width');
 
 // Build and run the terminal UI. Takes the WhatsApp controller `wa`.
 function startUI({ wa }) {
@@ -18,6 +19,7 @@ function startUI({ wa }) {
     process.exit(1);
   }
 
+  patchEmojiWidth();
   const screen = blessed.screen({
     smartCSR: true,
     fullUnicode: true,
@@ -274,7 +276,7 @@ function startUI({ wa }) {
     const mode = wa.fullHistory ? 'full' : 'recent';
     header.setContent(
       ` {bold}wp-chat{/}    ${dot} ${state}    sync: ${esc(store.syncStatus())}` +
-        `    mode: ${mode} [F]    ·  / search · Tab focus · ^R reply · ^O view · q quit `
+        `    mode: ${mode} [F]    ·  / search · Tab focus · ^R reply · ^O view · ^L refresh · q quit `
     );
   }
 
@@ -427,8 +429,8 @@ function startUI({ wa }) {
       // Distinguish "still syncing" from a genuinely empty chat so an unsynced
       // chat doesn't look broken/blank while history is streaming in.
       const msg = store.syncComplete
-        ? '(no messages yet)'
-        : '(syncing… messages will appear here)';
+        ? '(no messages loaded · ^L to retry)'
+        : '(syncing… messages will appear here · ^L to retry)';
       lines.push(`{${DIM}-fg}${msg}{/}`);
     }
     // One setContent is far cheaper than N log.add() calls.
@@ -452,6 +454,39 @@ function startUI({ wa }) {
   let lastRenderJid = null;
   let lastRenderLen = 0;
   let lastLineCount = 0;
+
+  function isRefreshKey(key) {
+    return !!key && ((key.ctrl && key.name === 'l') || key.name === 'f5');
+  }
+
+  // Wipe the terminal and repaint every cell, then reload the open chat and
+  // ask WhatsApp for its history again. Also recovers a focus-less keyboard.
+  const hardRefresh = safe(function hardRefresh() {
+    if (!screen.focused || screen.focused === screen) list.focus();
+    screen.realloc();
+    refreshList();
+    if (!currentJid) return;
+    const jid = currentJid;
+    store.resolveLid(jid);
+    if (isGroup(jid)) {
+      groupMembers.delete(jid);
+      loadMembers(jid);
+    }
+    const c = client();
+    if (c) Promise.resolve(c.presenceSubscribe(jid)).catch(() => {});
+    renderChat(jid, true);
+    const status = store.fetchHistory(jid);
+    const note = {
+      requested: 'requested older messages from WhatsApp…',
+      inflight: 'history request already in progress…',
+      'no-anchor': 'WhatsApp has not sent any history for this chat yet',
+      offline: 'not connected — history will load after reconnect',
+    }[status];
+    if (note) {
+      log.add(`{${DIM}-fg}↻ ${esc(note)}{/}`);
+      screen.render();
+    }
+  });
 
   // Send WhatsApp read receipts for a chat's incoming messages and clear its
   // unread counter. Capped so opening a huge backlog doesn't blast hundreds of
@@ -764,6 +799,8 @@ function startUI({ wa }) {
       setImmediate(openReply);
     } else if (key && key.ctrl && key.name === 'o' && currentJid) {
       setImmediate(openMedia);
+    } else if (isRefreshKey(key)) {
+      setImmediate(hardRefresh);
     }
   });
 
@@ -848,7 +885,11 @@ function startUI({ wa }) {
   }));
 
   // Live-filter the list as the user types in the search box.
-  search.on('keypress', () => {
+  search.on('keypress', (ch, key) => {
+    if (isRefreshKey(key)) {
+      setImmediate(hardRefresh);
+      return;
+    }
     // Read the value after blessed has applied the keystroke.
     setImmediate(() => {
       filter = search.getValue().trim().toLowerCase();
@@ -914,12 +955,8 @@ function startUI({ wa }) {
     refreshList();
   });
 
-  // Recovery: Ctrl-L forces a repaint and returns focus to the list, in case
-  // focus ever ends up nowhere (frozen-looking keyboard).
-  screen.key(['C-l'], () => {
-    list.focus();
-    screen.realloc();
-    refreshList();
+  screen.key(['C-l', 'f5'], () => {
+    if (screen.focused !== input && screen.focused !== search) hardRefresh();
   });
 
   // Keep the layout correct when the terminal is resized.

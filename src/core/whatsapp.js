@@ -1,4 +1,4 @@
-const { makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
 const { Store } = require('./store');
@@ -38,6 +38,7 @@ async function startWhatsApp({ onReady, fullHistory = false } = {}) {
   // Reload the session once; reused across reconnects so we don't re-read the
   // whole auth folder from disk on every attempt.
   const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
+  const { version } = await fetchLatestBaileysVersion();
 
   // Schedule a reconnect with exponential backoff (1s → 30s cap). A deliberate
   // mode-switch reconnect skips the delay. Backoff resets on a clean 'open'.
@@ -52,6 +53,7 @@ async function startWhatsApp({ onReady, fullHistory = false } = {}) {
 
   async function connect() {
     const client = makeWASocket({
+      version,
       logger: pino({ level: 'silent' }),
       browser: ['My-Bot', 'Chrome', '1.0.0'],
       auth: state,
